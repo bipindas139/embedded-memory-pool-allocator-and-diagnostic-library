@@ -11,18 +11,53 @@ int main(void)
 	pool_dump();
 
 	/*** Allocate memory ***/
-	char * p = pool_alloc(100);
+	void *p[8];
+	for(int i=0; i < BLOCK_COUNT ; i++)
+	p[i] = pool_alloc(100);
 
-	if(p != NULL)
+	if(p[0] != NULL)
 	{
-		strcpy(p,"Memory Allocated successfully");
-		printf("%s\n",p);
+		strcpy(p[0],"Memory Allocated successfully");
+		printf("%s\n",(char *)p[0]);
 	}
 	pool_dump();
 
 	/*** Deallocate memory ***/
-	pool_free(p);
+	for(int i=0; i< BLOCK_COUNT ; i++)
+	pool_free(p[i]);
+	
+	pool_dump();
+	
+	p[0] = pool_alloc(100);
+	p[4] = pool_alloc(100);
 
 	pool_dump();
+	
+	pool_free(p[0]);
+	pool_free(p[4]);
+	pool_free(p[5]);
+	pool_free(p[0]);
+	
+	pool_dump();
+	
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_dump();
+	pool_alloc(100);
+	pool_dump();
+	pool_alloc(100);
+	pool_dump();
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	pool_alloc(100);
+	
+	pool_dump();
+	
 
 }
