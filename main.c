@@ -6,6 +6,8 @@ int main(void)
 
 	/*** Initialise the Memory pool ***/
 	pool_init();
+	
+	check_status("pool_init");
 
 	/*** Display individual block information ***/
 	pool_dump();
