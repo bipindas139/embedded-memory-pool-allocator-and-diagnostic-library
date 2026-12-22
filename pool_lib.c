@@ -3,33 +3,83 @@
 static int block_status[BLOCK_COUNT];
 alignas(max_align_t) static unsigned char memory_pool[ POOL_SIZE ];
 
-static size_t total_requested_memory;
-static size_t total_available_memory;
-static size_t total_internal_fragmentation;
 
+static memory_stats stats;
 PoolStatus status;
-
 static free_node *head = NULL;
+static int block;
+static allocation_info block_info[BLOCK_COUNT];
 
-void check_status(const char * s)
+
+void pool_check_leaks(void)
 {
- if(status == POOL_OK )
-  printf(" %s : POOL_OK \n",s);
- else if(status == POOL_INVALID_POINTER )
-  printf(" %s : POOL_INVALID_POINTER \n",s);
-  else if(status == POOL_DOUBLE_FREE )
-  printf(" %s : POOL_DOUBLE_FREE \n",s);
-  else if(status == POOL_INVALID_SIZE )
-  printf(" %s : POOL_INVALID_SIZE \n",s);
-  else if(status == POOL_EXHAUSTED )
-  printf(" %s : POOL_EXHAUSTED \n",s);
-  else if(status == POOL_CORRUPTION )
-  printf(" %s : POOL_CORRUPTION \n",s);
-  else if(status == POOL_NULL_POINTER )
-  printf(" %s : POOL_NULL_POINTER \n",s);
-else
-printf(" %s : ERROR : status \n",s);
-return ;
+/* 
+        ========= Outstanding ALLOCATIONS ========
+
+	Block 0
+        Requested : 100 bytes
+        Reserved  : 128 bytes
+        File      : main.c
+        Line      : 21
+        Function  : process_1
+
+        Block 2
+        Requested : 120 bytes
+        Reserved  : 128 bytes
+        File      : main.c
+        Line      : 56
+        Function  : UART0
+
+        Outstanding blocks   : 2
+        Outstanding capacity : 256 bytes
+
+        ============================================
+*/
+
+	printf("\n ========= Outstanding ALLOCATIONS ========= \n"); 
+
+	int count = 0;
+	for(int i=0 ; i < BLOCK_COUNT ; i++)
+	{
+		if(block_status[i] != BLOCK_FREE )
+		{
+			count ++;
+			printf("\n Block %d\n",i);
+			printf(" Requested : %d bytes\n Reserved  : %d bytes\n",block_status[i], BLOCK_SIZE); 
+			printf(" File      : %s\n Line      : %zu\n Function  : %s\n",block_info[i].file,block_info[i].line,block_info[i].function); 
+		}
+	}
+	printf("\n Outstanding blocks   : %d\n Outstanding capacity : %d bytes\n",count, count*BLOCK_SIZE); 
+	printf("\n ============================================ \n"); 
+
+	return;
+}
+
+
+void check_status(void)
+{
+	if(status == POOL_OK_INIT )
+		printf("\n Memory Pool Initialized Successfully \n");   
+	else if(status == POOL_OK_ALLOC )
+		printf("\n [ALLOC] %d bytes -> Block %d \n",block_status[block],block);
+	else if(status == POOL_OK_FREE )
+		printf("\n [FREE] Block %d released \n",block);
+	else if(status == POOL_INVALID_POINTER )
+		printf(" POOL_INVALID_POINTER \n");
+	else if(status == POOL_DOUBLE_FREE )
+		printf(" POOL_DOUBLE_FREE \n");
+	else if(status == POOL_INVALID_SIZE )
+		printf(" POOL_INVALID_SIZE \n");
+	else if(status == POOL_EXHAUSTED )
+		printf(" POOL_EXHAUSTED \n");
+	else if(status == POOL_NULL_POINTER )
+		printf(" POOL_NULL_POINTER \n");
+	else if(status == POOL_STATUS_NOT_SET)
+		printf("STATUS EMPTY \n");
+	else
+		printf(" ERROR : STATUS \n");
+	status = POOL_STATUS_NOT_SET;
+	return ;
 }
 
 void pool_free(void * p)
@@ -37,89 +87,99 @@ void pool_free(void * p)
 
 	if(p == NULL)
 	{
-		printf("\n Error : Null ptr \n");
+		//printf("\n ERROR : NULL POINTER \n");
 		status = POOL_NULL_POINTER;
 		return ;
 	}
 
-	int flag = 0;
-	int i;
-	
 	uintptr_t addr = (uintptr_t)p;
 	uintptr_t base = (uintptr_t)memory_pool;
 
-	if((unsigned char *)p >= memory_pool && (unsigned char *)p <= &memory_pool[POOL_SIZE - BLOCK_SIZE] && (addr - base)%BLOCK_SIZE == 0 )
+	if(addr >= base && (addr - base + BLOCK_SIZE) <= POOL_SIZE && (addr - base)%BLOCK_SIZE == 0 )
 	{
-	
-		i = (int)((addr- base) / BLOCK_SIZE) ; 
-		
-	if(block_status[i] == BLOCK_FREE)
-	{
-		printf("\n Double Free or Freeing Unalocatted Memory \n");
-		status = POOL_DOUBLE_FREE ; 
-		return;
-	}
+		block = (int)((addr- base) / BLOCK_SIZE) ; 
 
-        ((free_node *)p)->next = head;
-        head = (free_node *)p;
+		if(block_status[block] == BLOCK_FREE)
+		{
+			//printf("\n ERROR : DOUBLE FREE OR FREEING UNALOCATED MEMORY \n");
+			status = POOL_DOUBLE_FREE ; 
+			stats.Double_Free_Errors ++;
+			return;
+		}
 
-		total_requested_memory -= block_status[i];
-		total_available_memory += BLOCK_SIZE;  
-		total_internal_fragmentation -= BLOCK_SIZE - block_status[i];
-		block_status[i] = BLOCK_FREE;
+		((free_node *)p)->next = head;
+		head = (free_node *)p;
 
-		assert(POOL_SIZE == total_requested_memory + total_available_memory + total_internal_fragmentation);
-		
-		printf("\n [FREE] Block %d released \n",i);
-		status = POOL_OK;
+		stats.Total_Requested_Memory -= block_status[block];
+		stats.Total_Available_Memory += BLOCK_SIZE;  
+		stats.Total_Internal_Fragmentation -= BLOCK_SIZE - block_status[block];
+		block_status[block] = BLOCK_FREE;
+
+		assert(POOL_SIZE == stats.Total_Requested_Memory + stats.Total_Available_Memory + stats.Total_Internal_Fragmentation);
+
+		//printf("\n [FREE] Block %d released \n",i);
+		status = POOL_OK_FREE;
+		stats.Successful_Releases ++;
+		block_info[block] = (allocation_info){0};
 		return ;
 	}
 	else
 	{
-		printf("\n ERROR : Incorrect Memory Address \n");
+		//printf("\n ERROR : INCORRECT MEMORY ADDERSS \n");
 		status = POOL_INVALID_POINTER ; 
+		stats.Invalid_Free_Errors ++;
 		return ;
 	}
 
 }
 
-void *pool_alloc(size_t size)
+void *pool_alloc_debug(size_t size, const char *file, size_t line, const char *func)
 {
+	stats.Allocation_Requests ++;
+
 	if(size > BLOCK_SIZE)
 	{
-		printf("\n size is not in range ( 0 - 128) \n");
+		//printf("\n ERROR : SIZE NOT IN RANGE ( 0 - 128) \n");
 		status = POOL_INVALID_SIZE;
+		stats.Failed_Allocations ++;
 		return NULL;
 	}
 
 
 	if(head == NULL )
 	{
-		printf("\n No memory blocks are available \n");
+		//printf("\n NO BLOCKS ARE AVAILALBLE \n");
 		status = POOL_EXHAUSTED;
+		stats.Failed_Allocations ++;
 		return NULL;
 	}
 
 	free_node * temp = head;
 	head = head->next;
-	
+
 	uintptr_t addr = (uintptr_t)temp;
 	uintptr_t base = (uintptr_t)memory_pool;
-	
-	
-	int i = (int)((addr- base) / BLOCK_SIZE) ;
 
-	block_status[i] = size;
 
-	printf("\n [ALLOC] %zu bytes -> Block %d \n",size,i);
+	block = (int)((addr- base) / BLOCK_SIZE) ;
 
-	total_requested_memory += size;
-	total_available_memory -= BLOCK_SIZE;  
-	total_internal_fragmentation += BLOCK_SIZE - size;
+	block_status[block] = size;
 
-	assert(POOL_SIZE == total_requested_memory + total_available_memory + total_internal_fragmentation); // checks this case is true or false, if true continues execution , else print error message to stderr and terminate
-          status  = POOL_OK;
-	return &memory_pool[i * BLOCK_SIZE];
+	//printf("\n [ALLOC] %zu bytes -> Block %d \n",size,block);
+
+	stats.Total_Requested_Memory += size;
+	stats.Total_Available_Memory -= BLOCK_SIZE;  
+	stats.Total_Internal_Fragmentation += BLOCK_SIZE - size;
+
+	assert(POOL_SIZE == stats.Total_Requested_Memory + stats.Total_Available_Memory + stats.Total_Internal_Fragmentation); // checks this case is true or false, if true continues execution , else print error message to stderr and terminate
+	status  = POOL_OK_ALLOC;
+	stats.Successful_Allocations++;
+
+	block_info[block].file = file;
+	block_info[block].line = line;
+	block_info[block].function = func;
+
+	return &memory_pool[block * BLOCK_SIZE];
 } 
 
 
@@ -127,16 +187,20 @@ void *pool_alloc(size_t size)
 void pool_dump(void)
 {
 	/* 
+	   ========================================
+	   MEMORY POOL STATISTICS
+	   ========================================
+
 	   Total Memory     : 1024 bytes
 	   Block Size       : 128 bytes
 	   Total Blocks     : 8
-	   Available Blocks : 8
-	   Blocks In Use    : 0
+	   Available Blocks : 6
+	   Blocks In Use    : 2
 
 	   Block   Address       Status    Requested     Fragmentation
 	   ------------------------------------------------------------
 	   0       0x1000        OCCUPIED     100            28
-	   1       0x1080        FREE         0              0
+	   1       0x1080        FREE         100            28
 	   2       0x1100        FREE         0              0   
 	   3       0x1180        FREE         0              0          
 	   4       0x1200        FREE         0              0
@@ -144,11 +208,21 @@ void pool_dump(void)
 	   6       0x1300        FREE         0              0
 	   7       0x1380        FREE         0              0
 
-	   Total Requested Memory       : 0 bytes
+	   Total Requested Memory       : 200 bytes
 	   Total Available Memory       : 1024 bytes
-	   Total Internal Fragmentation : 0 bytes
-	   */
+	   Total Internal Fragmentation : 56 bytes
 
+	   Allocation Requests    : 3
+	   Successful Allocations : 3
+	   Failed Allocations     : 0
+	   Successful Releases    : 1
+	   Double Free Errors     : 0
+	   Invalid Free Errors    : 0
+
+	   Memory Utilization     : 25.00%
+	   ========================================
+	   */
+	printf("\n ========================================\n         MEMORY POOL STATISTICS          \n ========================================\n");
 	printf("\n Total Memory     : %u bytes \n",POOL_SIZE);
 	printf(" Block Size       : %u bytes \n",BLOCK_SIZE);
 	int a=0,f=0;
@@ -164,13 +238,22 @@ void pool_dump(void)
 	printf("-------------------------------------------------------------------\n");
 
 	for(int i=0 ; i < BLOCK_COUNT ; i++)
-		printf("  %d      %p    %8s       %3u          %3u\n",i,(void *)&memory_pool[i*BLOCK_SIZE],block_status[i] == BLOCK_FREE ? "FREE" : "OCCUPIED",block_status[i]==BLOCK_FREE ? 0 : block_status[i] , block_status[i]==BLOCK_FREE ? 0 : BLOCK_SIZE - block_status[i]);
+		printf("  %d      %p    %8s       %3d          %3d\n",i,(void *)&memory_pool[i*BLOCK_SIZE],block_status[i] == BLOCK_FREE ? "FREE" : "OCCUPIED",block_status[i]==BLOCK_FREE ? 0 : block_status[i] , block_status[i]==BLOCK_FREE ? 0 : BLOCK_SIZE - block_status[i]);
 
-	printf("\n Total Requested Memory       : %zu bytes \n",total_requested_memory);
-	printf(" Total Available Memory       : %zu bytes \n",total_available_memory);
-	printf(" Total Internal Fragmentation : %zu bytes \n\n",total_internal_fragmentation);
-	
-	status = POOL_OK;
+	printf("\n Total Requested Memory       : %zu bytes \n",stats.Total_Requested_Memory);
+	printf("\n Total Reserved Memory       : %zu bytes \n",stats.Total_Requested_Memory + stats.Total_Internal_Fragmentation);
+	printf(" Total Available Memory       : %zu bytes \n",stats.Total_Available_Memory);
+	printf(" Total Internal Fragmentation : %zu bytes \n\n",stats.Total_Internal_Fragmentation);
+
+	printf(" Allocation Requests    : %zu \n",stats.Allocation_Requests);
+	printf(" Successful Allocations : %zu \n",stats.Successful_Allocations);
+	printf(" Failed Allocations     : %zu \n",stats.Failed_Allocations);
+	printf(" Successful Releases    : %zu \n",stats.Successful_Releases);
+	printf(" Double Free Errors     : %zu \n",stats.Double_Free_Errors);
+	printf(" Invalid Free Errors    : %zu \n",stats.Invalid_Free_Errors);
+
+	printf("\n Memory Utilization     : %.2lf%% \n",((stats.Total_Requested_Memory + stats.Total_Internal_Fragmentation)/ (double)POOL_SIZE)*100);
+	printf("\n=======================================================================\n\n");
 	return; 
 }
 
@@ -178,10 +261,18 @@ void pool_dump(void)
 void pool_init(void)
 {
 
-	total_requested_memory = 0;
-	total_available_memory = POOL_SIZE;
-	total_internal_fragmentation = 0;
+	stats.Total_Requested_Memory = 0;
+	stats.Total_Available_Memory = POOL_SIZE;
+	stats.Total_Internal_Fragmentation = 0;
 
+	stats.Allocation_Requests = 0;
+	stats.Successful_Allocations = 0;
+	stats.Failed_Allocations = 0;
+	stats.Successful_Releases = 0;
+	stats.Double_Free_Errors = 0;
+	stats.Invalid_Free_Errors = 0;
+
+	status = POOL_STATUS_NOT_SET;
 
 	int i;
 	head = (free_node *)&memory_pool;
@@ -199,8 +290,8 @@ void pool_init(void)
 	for(int i=0 ; i < BLOCK_COUNT ; i++)
 		block_status[i] = BLOCK_FREE; // block_status BLOCK_FREE means respected pool(memory block) is free , other values incidate the size of the perticular block
 
-	printf("\n Memory Pool Initialized Successfully \n");    
-	status = POOL_OK;
+	//printf("\n Memory Pool Initialized Successfully \n");    
+	status = POOL_OK_INIT;
 	return;   
 } 
 
