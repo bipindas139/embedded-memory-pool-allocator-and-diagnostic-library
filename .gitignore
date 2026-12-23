@@ -2,5 +2,7 @@ a.out
 *.o
 version/
 0
-test.c
+allocator
+benchmark
+test
 
