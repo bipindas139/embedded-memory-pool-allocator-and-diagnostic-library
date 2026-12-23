@@ -1,52 +1,48 @@
 # Embedded Memory Pool Allocator and Diagnostic Library
 
-A fixed-block memory allocator in C designed for predictable memory usage in embedded systems. It uses a static memory pool and an intrusive singly linked free list without heap allocation in its core operations. Developed and tested on Linux using GCC.
+A fixed-block memory allocator in C that allocates 128-byte blocks from a static memory pool without using the heap in its core operations. Developed and tested on Linux with GCC.
 
-## Features
+## Why fixed blocks?
 
-- O(1) allocation and deallocation through the free list, with aligned block addresses.
-- Detection of invalid requests, invalid pointers, double free, pool exhaustion and use before initialization.
-- Memory usage statistics, internal fragmentation and peak reserved memory tracking.
-- Outstanding allocation reporting. Debug builds (`POOL_DEBUG`) also track allocation file, line and function, and poison released memory with `0xEE`.
+General-purpose memory allocation can suffer from fragmentation and variable execution time. A fixed-block pool provides predictable memory usage, avoids external fragmentation for supported requests and performs allocation and release in constant time.
 
-## Memory Pool Design
+## Design
 
 | Parameter | Value |
-|---|---:|
+| --- | --- |
 | Block size | 128 bytes |
 | Number of blocks | 8 |
-| Managed pool capacity | 1,024 bytes |
-| Supported request size | 1–128 bytes |
+| Pool capacity | 1,024 bytes |
+| Request size | 1–128 bytes |
+| Alignment | `alignof(max_align_t)` |
 
-Each available block stores the next free-block pointer within its own memory. Allocation removes a block from the head of the free list. Deallocation returns the block to the head for reuse.
+Free blocks form a singly linked list. The next pointer is stored inside each free block, so separate list nodes are not required. Allocation removes the head of the list, and release returns the block to the head for reuse. Other allocator metadata is stored separately from the pool.
 
-A request of 100 bytes reserves a complete 128-byte block, resulting in 28 bytes of internal fragmentation. Allocator metadata is stored separately, except for the next pointer inside free blocks.
+Each request reserves one full block. A 100-byte request therefore results in 28 bytes of internal fragmentation.
 
-## Project Files
+**Double-free detection:** The `block_status` array stores the requested size of each allocated block and `BLOCK_FREE` (-1) for each free block. Before releasing a block, the allocator validates its address and checks its status. If the block is already free, the operation is rejected with `POOL_DOUBLE_FREE`.
 
-| File | Description |
-|---|---|
-| `pool_lib.c` | Allocator and diagnostic functions |
-| `pool.h` | Configuration, data structures and API declarations |
-| `main.c` | Sample allocator usage |
-| `test.c` | Automated unit tests |
-| `benchmark.c` | Allocation performance comparison |
-| `Makefile` | Build configuration |
+## Diagnostics
 
-## Build and Run
+- Reports invalid sizes, invalid pointers, NULL pointers, double free, pool exhaustion and use before initialization.
+- Tracks requested, reserved and available memory, internal fragmentation and peak reserved memory.
+- Counts allocation requests, successful allocations, failures, releases, double-free errors and invalid-pointer errors.
+- Reports outstanding allocations.
+- With `POOL_DEBUG`, records the file, line and function of each allocation and fills released blocks with `0xEE`, except for the bytes subsequently used by the free-list pointer.
+
+## Build and run
 
 Requires GCC and GNU Make.
 
-```bash
+```sh
 make
 ./allocator
 ./test
 ./benchmark
+make clean
 ```
 
-The demonstration and test targets enable `POOL_DEBUG`. The benchmark uses `-O2 -DNDEBUG` for an optimized build without assertions.
-
-Use `make clean` to remove the generated executables.
+The demonstration and tests use `POOL_DEBUG`. The benchmark uses `-O2 -DNDEBUG`, without debug tracking, poisoning or assertions.
 
 ## Usage
 
@@ -58,51 +54,86 @@ int main(void)
     pool_init();
 
     unsigned char *data = pool_alloc(100);
-
     if (data == NULL)
         return 1;
 
     data[0] = 0xAA;
-
     pool_dump();
+
     pool_free(data);
     pool_check_leaks();
-
     return 0;
 }
 ```
 
-Call `pool_init()` before using the allocator.
+Sample `pool_dump()` output (excerpt):
+
+```text
+ Total Memory     : 1024 bytes
+ Block Size       : 128 bytes
+ Total Blocks     : 8
+ Available Blocks : 7
+ Blocks In Use    : 1
+
+ Total Requested Memory       : 100 bytes
+ Total Reserved Memory        : 128 bytes
+ Total Available Memory       : 896 bytes
+ Total Internal Fragmentation : 28 bytes
+ Peak Reserved Memory         : 128 bytes
+
+ Memory Utilization     : 12.50%
+```
+
+## API
 
 | Function | Purpose |
-|---|---|
-| `pool_init()` | Initialize the memory pool and free list |
-| `pool_alloc(size)` | Allocate a memory block |
-| `pool_free(ptr)` | Release a memory block |
-| `pool_dump()` | Display block information and statistics |
+| --- | --- |
+| `pool_init()` | Initialize the pool and free list |
+| `pool_alloc(size)` | Allocate a block |
+| `pool_free(ptr)` | Release a block |
+| `pool_dump()` | Display block state and statistics |
 | `pool_check_leaks()` | Report outstanding allocations |
 | `pool_get_stats()` | Retrieve memory statistics |
 | `pool_get_status()` | Retrieve the last operation status |
-| `check_status()` | Display and clear the last operation status |
+| `check_status()` | Print and clear the last operation status |
+| `get_block_status()` | Read block status for diagnostics |
 
-## Testing
+Call `pool_init()` before using the allocator. Do not reinitialize the pool while allocations are still in use.
 
-All 19 unit tests passed on Linux. The test suite covers initialization, valid and invalid allocations, pool exhaustion, pointer validation, double-free detection, alignment, peak usage, outstanding allocations, free-list integrity and 10,000 repeated allocation/release cycles.
+## Tests
 
-## Performance
+All 19 unit tests passed on Linux. They cover initialization, valid and invalid requests, exhaustion, pointer validation, double-free detection, alignment, peak usage, outstanding allocation counts, free-list integrity and 10,000 allocation/release cycles.
 
-The benchmark performs 1,000,000 allocation/free pairs per allocator, requesting 100 bytes each time.
+## Benchmark
 
-| Allocator | Median CPU time (9 runs) |
-|---|---:|
-| Standard `malloc/free` | 10.081 ms |
-| Custom `pool_alloc/free` | 5.243 ms |
+The benchmark performs 1,000,000 allocation/free pairs of 100 bytes each. The following results are the median CPU times of nine runs, measured using `clock()` on Linux with GCC and `-O2 -DNDEBUG`.
 
-In this workload, the pool allocator was **1.92× faster** with approximately **48% lower CPU time**. Measurements used `clock()` and compiler flags `-O2 -DNDEBUG`.
+| Allocator | Median CPU time |
+| --- | ---: |
+| `malloc` / `free` | 10.081 ms |
+| `pool_alloc` / `pool_free` | 5.243 ms |
 
-## Current Limitations
+The pool allocator achieved a 1.92× speedup with approximately 48% lower CPU time in this workload.
 
-- Single-threaded allocator with a fixed 128-byte maximum request.
-- Outstanding allocations and poisoned bytes are diagnostic information. Debug builds support memory poisoning, but do not automatically detect use-after-free accesses.
+These results are specific to this fixed-size allocation pattern and host system. They do not establish performance on a microcontroller or under mixed allocation workloads.
 
-**Planned improvements:** thread safety and multiple block-size pools.
+## Files
+
+| File | Contents |
+| --- | --- |
+| `pool.h` | Configuration, data structures and API |
+| `pool_lib.c` | Allocator and diagnostics |
+| `main.c` | Usage demonstration |
+| `test.c` | Unit tests |
+| `benchmark.c` | Performance comparison |
+| `Makefile` | Build rules |
+
+## Limitations
+
+- Single-threaded implementation; not designed for concurrent or interrupt-context access.
+- One fixed block size, with a maximum request of 128 bytes.
+- Memory poisoning does not automatically detect use-after-free.
+- Accessing free-list metadata through structure pointers into the static byte array has a strict C effective-type portability limitation.
+- Tested on Linux, not on embedded hardware.
+
+Planned improvements: thread safety, multiple block sizes and portable free-list metadata access.
