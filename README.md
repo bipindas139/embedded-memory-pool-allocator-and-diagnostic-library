@@ -135,4 +135,4 @@ These results are specific to this fixed-size allocation pattern and host system
 - Memory poisoning does not automatically detect use-after-free.
 - Tested on Linux, not on embedded hardware.
 
-Planned improvements: thread safety, multiple block sizes and portable free-list metadata access.
+Planned improvements: thread safety and multiple block sizes.
