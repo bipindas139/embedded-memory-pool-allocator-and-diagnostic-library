@@ -133,7 +133,6 @@ These results are specific to this fixed-size allocation pattern and host system
 - Single-threaded implementation; not designed for concurrent or interrupt-context access.
 - One fixed block size, with a maximum request of 128 bytes.
 - Memory poisoning does not automatically detect use-after-free.
-- Accessing free-list metadata through structure pointers into the static byte array has a strict C effective-type portability limitation.
 - Tested on Linux, not on embedded hardware.
 
 Planned improvements: thread safety, multiple block sizes and portable free-list metadata access.
